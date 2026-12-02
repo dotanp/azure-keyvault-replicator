@@ -51,8 +51,9 @@ function Get-KvVault {
         Stop-KvFailure 'InvalidVaultResourceId'
     }
     $subscription = $Matches[1]
+    $resourceGroup = $Matches[2]
     $name = $Matches[3]
-    $vault = Invoke-AzJson @('keyvault', 'show', '--id', $Id, '--subscription', $subscription)
+    $vault = Invoke-AzJson @('keyvault', 'show', '--name', $name, '--resource-group', $resourceGroup, '--subscription', $subscription)
     $uri = [uri] $vault['properties']['vaultUri']
     if ($uri.Scheme -ne 'https' -or -not $uri.IsDefaultPort -or $uri.UserInfo -or
         $uri.Host -ne "$name.$($Cloud.Suffix)" -or $uri.AbsolutePath -ne '/' -or $uri.Query -or $uri.Fragment -or

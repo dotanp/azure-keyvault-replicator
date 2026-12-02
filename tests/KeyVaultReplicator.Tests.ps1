@@ -5,6 +5,7 @@ BeforeDiscovery {
 Describe 'Key Vault migration safety and behavior' {
     InModuleScope KeyVaultReplicator {
         BeforeAll {
+            $script:realVaultResolver = ${function:Get-KvVault}
             function New-TestSecret {
                 param([string] $Name = 'latest', [string] $Value = 'SYNTHETIC-only-latest-value')
                 return @{
@@ -289,6 +290,22 @@ Describe 'Key Vault migration safety and behavior' {
             Get-KvToken $context | Should -Be 'synthetic-token'
             Get-KvToken $context | Should -Be 'synthetic-token'
             Should -Invoke Invoke-AzJson -Times 1 -ParameterFilter { $Arguments -notcontains 'synthetic-token' }
+        }
+
+        It 'resolves ARM IDs using supported name/group/subscription CLI arguments' {
+            $id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/test-rg/providers/Microsoft.KeyVault/vaults/source'
+            Mock Invoke-AzJson {
+                @{
+                    id = '/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/test-rg/providers/Microsoft.KeyVault/vaults/source'
+                    properties = @{ vaultUri = 'https://source.vault.azure.net/'; tenantId = 'tenant' }
+                }
+            }
+            $resolved = & $script:realVaultResolver $id @{ Suffix = 'vault.azure.net' }
+            $resolved.Uri | Should -Be 'https://source.vault.azure.net'
+            Should -Invoke Invoke-AzJson -Times 1 -ParameterFilter {
+                $Arguments -contains '--name' -and $Arguments -contains '--resource-group' -and
+                $Arguments -contains '--subscription' -and $Arguments -notcontains '--id'
+            }
         }
     }
 }
