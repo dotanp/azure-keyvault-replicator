@@ -1,0 +1,12 @@
+.tools/
+reports/
+*-report.json
+*.pfx
+*.p12
+*.pem
+*.key
+*.backup
+.env
+.env.*
+.azure/
+TestResults.xml

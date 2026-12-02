@@ -1,0 +1,30 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  powershell:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Restore pinned development modules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $requirements = Import-PowerShellDataFile ./tools/RequiredModules.psd1
+          foreach ($name in $requirements.Keys) {
+            Save-Module -Name $name -RequiredVersion $requirements[$name] -Repository PSGallery -Path ./.tools -Force
+          }
+      - name: Analyze and test without Azure access
+        shell: pwsh
+        run: |
+          $env:PSModulePath = "$(Join-Path $PWD '.tools')$([IO.Path]::PathSeparator)$env:PSModulePath"
+          ./tools/Test.ps1
