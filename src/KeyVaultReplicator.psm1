@@ -127,6 +127,7 @@ function Invoke-KvHttp {
         $response = $Context.Client.SendAsync($request).GetAwaiter().GetResult()
         $status = [int] $response.StatusCode
         $data = $null
+        $failureCode = $null
         if ($status -ge 200 -and $status -lt 300) {
             try {
                 $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -135,6 +136,18 @@ function Invoke-KvHttp {
             catch { Stop-KvFailure 'InvalidServiceResponse' }
             finally { $text = $null }
         }
+        elseif ($status -eq 403) {
+            try {
+                $text = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                $errorData = ConvertFrom-Json -InputObject $text -AsHashtable -ErrorAction Stop
+                $inner = $errorData['error']['innererror']
+                if ($inner -and $inner['code'] -in @('ForbiddenByConnection', 'ForbiddenByFirewall', 'ForbiddenByRbac')) {
+                    $failureCode = "KeyVault$($inner['code'])"
+                }
+            }
+            catch { $failureCode = 'KeyVaultHttp403_UnparseableError' }
+            finally { $text = $null; $errorData = $null }
+        }
         $delay = 0
         if ($response.Headers.RetryAfter) {
             if ($response.Headers.RetryAfter.Delta) { $delay = $response.Headers.RetryAfter.Delta.TotalSeconds }
@@ -142,7 +155,7 @@ function Invoke-KvHttp {
                 $delay = ($response.Headers.RetryAfter.Date - [DateTimeOffset]::UtcNow).TotalSeconds
             }
         }
-        return @{ Status = $status; Data = $data; RetryAfter = [Math]::Max(0, $delay) }
+        return @{ Status = $status; Data = $data; RetryAfter = [Math]::Max(0, $delay); FailureCode = $failureCode }
     }
     catch {
         if ($_.Exception.Data.Contains('SafeCode')) { throw }
@@ -182,6 +195,7 @@ function Invoke-KvRequest {
             Start-Sleep -Milliseconds ([int] ($delay * 1000) + (Get-Random -Minimum 0 -Maximum 250))
             continue
         }
+        if ($response['FailureCode']) { Stop-KvFailure $response['FailureCode'] }
         Stop-KvFailure "KeyVaultHttp$($response.Status)"
     }
     Stop-KvFailure 'RetryBudgetExceeded'
@@ -433,26 +447,26 @@ function Write-KvReport {
 
 function Open-KvReport {
     param([string] $Path)
-    $options = [IO.FileStreamOptions]::new()
-    $options.Mode = [IO.FileMode]::CreateNew
-    $options.Access = [IO.FileAccess]::Write
-    $options.Share = [IO.FileShare]::None
-    if (-not $IsWindows) {
-        $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
-    }
-    $stream = [IO.FileStream]::new([IO.Path]::GetFullPath($Path), $options)
-    try {
-        if ($IsWindows) {
+    if ($IsWindows) {
+        try {
             $acl = [Security.AccessControl.FileSecurity]::new()
             $acl.SetAccessRuleProtection($true, $false)
             $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
             $acl.SetOwner($sid)
             $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
-            [IO.FileSystemAclExtensions]::SetAccessControl($stream, $acl)
+            return [IO.FileSystemAclExtensions]::Create(
+                [IO.FileInfo]::new([IO.Path]::GetFullPath($Path)), [IO.FileMode]::CreateNew,
+                [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None,
+                4096, [IO.FileOptions]::None, $acl)
         }
-        return $stream
+        catch { Stop-KvFailure 'ReportPermissionsFailed' }
     }
-    catch { $stream.Dispose(); Stop-KvFailure 'ReportPermissionsFailed' }
+    $options = [IO.FileStreamOptions]::new()
+    $options.Mode = [IO.FileMode]::CreateNew
+    $options.Access = [IO.FileAccess]::Write
+    $options.Share = [IO.FileShare]::None
+    $options.UnixCreateMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    return [IO.FileStream]::new([IO.Path]::GetFullPath($Path), $options)
 }
 
 function Copy-KeyVaultContent {

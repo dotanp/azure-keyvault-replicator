@@ -6,6 +6,20 @@ Describe 'Key Vault migration safety and behavior' {
     InModuleScope KeyVaultReplicator {
         BeforeAll {
             $script:realVaultResolver = ${function:Get-KvVault}
+            $script:realHttpTransport = ${function:Invoke-KvHttp}
+            Add-Type -TypeDefinition @'
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+public sealed class KeyVaultTestHandler : HttpMessageHandler {
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden) {
+            Content = new StringContent("{\"error\":{\"code\":\"Forbidden\",\"message\":\"SYNTHETIC-DO-NOT-LOG\",\"innererror\":{\"code\":\"ForbiddenByConnection\"}}}")
+        });
+    }
+}
+'@
             function New-TestSecret {
                 param([string] $Name = 'latest', [string] $Value = 'SYNTHETIC-only-latest-value')
                 return @{
@@ -202,6 +216,22 @@ Describe 'Key Vault migration safety and behavior' {
             Get-Content "$TestDrive/existing.json" | Should -Be 'retain-me'
         }
 
+        It 'creates a report accessible only to the current user' {
+            $path = "$TestDrive/restricted.json"
+            $stream = Open-KvReport $path
+            $stream.Dispose()
+            if ($IsWindows) {
+                $acl = [IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($path))
+                $acl.AreAccessRulesProtected | Should -BeTrue
+                $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+                $rules.Count | Should -Be 1
+                $rules[0].IdentityReference | Should -Be ([Security.Principal.WindowsIdentity]::GetCurrent().User)
+            }
+            else {
+                [int] [IO.File]::GetUnixFileMode($path) | Should -Be 384
+            }
+        }
+
         It 'imports an exportable certificate once, never its managed secret or key separately' {
             $script:sourceData.secrets.Clear()
             $cert = @{
@@ -300,12 +330,26 @@ Describe 'Key Vault migration safety and behavior' {
                     properties = @{ vaultUri = 'https://source.vault.azure.net/'; tenantId = 'tenant' }
                 }
             }
+
             $resolved = & $script:realVaultResolver $id @{ Suffix = 'vault.azure.net' }
             $resolved.Uri | Should -Be 'https://source.vault.azure.net'
             Should -Invoke Invoke-AzJson -Times 1 -ParameterFilter {
                 $Arguments -contains '--name' -and $Arguments -contains '--resource-group' -and
                 $Arguments -contains '--subscription' -and $Arguments -notcontains '--id'
             }
+        }
+
+        It 'reports private-network rejection without exposing the service error body' {
+            $context = New-TestContext
+            $context.Client = [Net.Http.HttpClient]::new([KeyVaultTestHandler]::new())
+            Mock Get-KvToken { 'synthetic-token' }
+            try {
+                $response = & $script:realHttpTransport $context GET ([uri] 'https://source.vault.azure.net/secrets') $null
+                $response.FailureCode | Should -Be 'KeyVaultForbiddenByConnection'
+                $response.Status | Should -Be 403
+                $response | ConvertTo-Json | Should -Not -Match 'SYNTHETIC-DO-NOT-LOG|synthetic-token'
+            }
+            finally { $context.Client.Dispose() }
         }
     }
 }

@@ -123,7 +123,7 @@ The JSON report contains object names/types, source/destination versions, status
 
 Safe reads use bounded retries for throttling/transient HTTP responses, with `Retry-After` up to 60 seconds and at most four attempts. Writes retry explicit throttling/authentication rejection, but not ambiguous transport failures or 5xx responses. Source metadata is re-inventoried for drift, but rapid changes between observations can escape detection. There is no vault-wide snapshot or transactional rollback.
 
-Permission-copy and migration-limit warnings always appear, including on partial or failed runs. Reports are checkpointed after each object; interruption may leave an incomplete report with its initial failure exit code.
+Permission-copy and migration-limit warnings always appear, including on partial or failed runs. Recognized network/RBAC rejections use safe reason codes such as `KeyVaultForbiddenByConnection`; raw service error messages are not emitted. Reports are checkpointed after each object; interruption may leave an incomplete report with its initial failure exit code.
 
 ## Sensitive-data handling
 
